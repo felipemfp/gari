@@ -80,7 +80,7 @@ impl Category {
         let (label, detail) = match self {
             Category::Worktrees => (
                 "Old worktrees",
-                "merged, pushed and clean .claude-worktrees under ~/Workspace",
+                "landed, clean Claude worktrees under ~/Workspace",
             ),
             Category::Caches => (
                 "Package & Python caches",

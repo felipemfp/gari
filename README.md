@@ -4,7 +4,7 @@ Windows tray app that frees disk space on a Windows + WSL dev machine. Press **R
 
 | Category | What goes | Where |
 |---|---|---|
-| Old worktrees | `.claude-worktrees` that are pushed under their own name, landed on the base branch, and completely clean (ignored files included) | WSL, repos under `~/Workspace` |
+| Old worktrees | `.claude-worktrees` and `.claude/worktrees` on a branch that landed (merged PR, or every commit on the base after a fetch) with nothing modified or untracked. Ignored files (`node_modules`, `.env`) don't block; a branch that was never committed to (a live session) is kept | WSL, repos under `~/Workspace` |
 | Package & tool caches | npm, pnpm, yarn (incl. berry), bun, pip, uv, poetry caches; Playwright and Cypress browsers (`npx playwright install` brings them back); pre-commit, trivy, node-gyp; VS Code server builds older than the newest that no running process uses; `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | WSL |
 | Stale deps | `node_modules` / `.venv` whose git repo has no file changed in 30 days | WSL, `~/Workspace` |
 | Orphaned Poetry envs | `~/.cache/pypoetry/virtualenvs` entries whose project is gone. Orphaned = its name hash (poetry's `generate_env_name`) matches no `pyproject.toml` under `~/Workspace`, its repos' worktrees or `~`, **and** its PEP 610 `direct_url.json` records name project dirs that are all gone. An env with no such record (`package-mode = false`, `--no-root`) is always kept. | WSL |

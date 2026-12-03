@@ -57,20 +57,30 @@ repos() {
 
 # ---- worktrees -------------------------------------------------------------
 # Same rules as ~/.claude/scripts/wt-cleanup.sh (vendored on purpose, see README):
-# only .claude-worktrees, pushed under their own name, landed on the base, and
-# nothing at all left in the tree, ignored files included.
+# only .claude-worktrees and .claude/worktrees, on a branch, nothing modified or
+# untracked (ignored files like node_modules/.env do NOT block: every bootstrapped
+# worktree has them), and landed: a merged PR, or every commit on the base
+# (ancestry, or patch-id via cherry for rebase/squash). A branch with no commits
+# of its own also passes cherry, and that is what a live session that has not
+# committed yet looks like; its reflog has only the "branch: Created from" entry.
 candidates_worktrees() {
   repos | while read -r repo; do
+    # Stale origin/HEAD makes landed work look unlanded. No tty in the tray app:
+    # never let the fetch wait on a password or passphrase prompt.
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" \
+      git -C "$repo" fetch -q origin </dev/null 2>/dev/null
     base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD) || continue
     git -C "$repo" worktree list --porcelain | awk '/^worktree /{print substr($0,10)}' |
-      grep "/\.claude-worktrees/" | while read -r w; do
+      grep -E "/\.claude-worktrees/|/\.claude/worktrees/" | while read -r w; do
         [ -d "$w" ] || continue
         b=$(git -C "$w" branch --show-current 2>/dev/null); [ -n "$b" ] || continue
-        up=$(git -C "$w" rev-parse --abbrev-ref "@{upstream}" 2>/dev/null)
-        [ "$up" = "origin/$b" ] || continue
-        git -C "$repo" merge-base --is-ancestor "$b" "$base" \
-          || [ -z "$(git -C "$repo" cherry "$base" "$b" | grep '^+')" ] || continue
-        [ -n "$(git -C "$w" status --porcelain --ignored)" ] && continue
+        [ -z "$(git -C "$w" status --porcelain 2>/dev/null)" ] || continue
+        pr=$(cd "$repo" && gh pr list --head "$b" --state merged --json state --jq '.[0].state // empty' 2>/dev/null)
+        if [ "$pr" != MERGED ]; then
+          git -C "$repo" reflog show --format=%gs "refs/heads/$b" 2>/dev/null | grep -qv '^branch: Created from' || continue
+          git -C "$repo" merge-base --is-ancestor "$b" "$base" \
+            || [ -z "$(git -C "$repo" cherry "$base" "$b" | grep '^+')" ] || continue
+        fi
         printf '%s\t%s\n' "$repo" "$w"
       done
   done
@@ -82,7 +92,14 @@ remove_worktrees() {
   candidates_worktrees | while IFS=$'\t' read -r repo w; do
     allowed "$w" || continue
     n=$(size_of "$w")
-    if git -C "$repo" worktree remove "$w" 2>/dev/null; then
+    # git refuses to remove a worktree with submodules even with --force; deinit
+    # them first. Safe: candidates_worktrees just proved nothing is uncommitted.
+    if [ -s "$w/.gitmodules" ]; then
+      git -C "$w" submodule deinit -q -f --all 2>/dev/null && git -C "$repo" worktree remove --force "$w" 2>/dev/null
+    else
+      git -C "$repo" worktree remove "$w" 2>/dev/null
+    fi
+    if [ ! -e "$w" ]; then
       printf '%s\t%s\n' "$n" "$w"
     else
       log worktrees "skipped $w: git worktree remove refused" >&2
