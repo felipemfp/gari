@@ -121,7 +121,7 @@ export function recommend(r: Report): Rec[] {
     if (s && s.bytes >= MIN_BYTES) recs.push({ id: category, title, detail, bytes: s.bytes, severity: "normal", category });
   };
   cat("clean-caches", "caches", "Clear package and tool caches", "All re-downloadable: npm, yarn, bun, pip, poetry, browser binaries, old VS Code servers.");
-  cat("clean-worktrees", "worktrees", "Remove landed worktrees", "Pushed, merged and clean .claude-worktrees.");
+  cat("clean-worktrees", "worktrees", "Remove landed worktrees", "Landed, clean Claude worktrees.");
   cat("clean-stale-deps", "stale-deps", "Remove stale dependencies", "node_modules / .venv of projects untouched for 30+ days.");
 
   const poetry = one("poetry", "virtualenvs");

@@ -2,7 +2,8 @@
 # Fixture tests for scripts/gari.sh. Each test builds a fake HOME and workspace.
 # Failure modes covered before the script was written:
 #   - clean deletes something scan did not list (or misses something it listed)
-#   - a worktree with work in it (unpushed, unmerged, dirty, ignored files) is removed
+#   - a worktree with work in it (unmerged, dirty, never committed) is removed,
+#     or a landed one is kept for ignored files / a stale origin/HEAD / submodules
 #   - fresh node_modules/.venv removed; deps inside other deps double counted
 #   - caches inside node_modules/.git touched
 #   - docker volumes pruned, docker down breaks the run, size units misparsed
@@ -24,6 +25,14 @@ setup() {
   printf '#!/bin/sh\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/docker"; chmod +x "$BATS_TEST_TMPDIR/bin/docker"
   # Only the fake: never Docker Desktop's docker.exe through WSL interop.
   export GARI_DOCKER=docker
+  # Fake gh: a branch has a merged PR iff it is listed in $HOME/gh.merged. Never the network.
+  cat > "$BATS_TEST_TMPDIR/bin/gh" <<'EOF2'
+#!/bin/sh
+for a; do case $prev in --head) b=$a ;; esac; prev=$a; done
+grep -Fxq -- "$b" "$HOME/gh.merged" 2>/dev/null && echo MERGED
+exit 0
+EOF2
+  chmod +x "$BATS_TEST_TMPDIR/bin/gh"
 }
 
 LIST="$BATS_TEST_TMPDIR/list"
@@ -170,16 +179,66 @@ land() { # merge branch into main on origin, refresh
   ( cd "$GARI_ROOT/repo" && git merge -q --no-ff "$1" -m "merge $1" && git push -q origin main )
 }
 
-@test "worktrees: only merged, pushed, clean .claude-worktrees are candidates" {
+@test "worktrees: only landed, clean claude worktrees are candidates" {
   make_repo
   add_wt landed; land landed
   add_wt open                                   # pushed, not merged
   add_wt dirty; land dirty; echo x > "$WT/dirty/untracked"
-  add_wt ignored; land ignored; echo s > "$WT/ignored/.env"
-  git -C "$GARI_ROOT/repo" worktree add -q "$WT/local" -b local main  # never pushed
+  add_wt ignored; land ignored; echo s > "$WT/ignored/.env"   # ignored files do not block
+  git -C "$GARI_ROOT/repo" worktree add -q "$WT/fresh" -b fresh main  # never committed: live session
+  git -C "$GARI_ROOT/repo" worktree add -q --detach "$WT/detached" main
   git -C "$GARI_ROOT/repo" worktree add -q "$GARI_ROOT/elsewhere" -b elsewhere main
   run paths scan worktrees item
-  [ "$output" = "$WT/landed" ]
+  [ "$output" = "$WT/ignored
+$WT/landed" ]
+}
+
+@test "worktrees: .claude/worktrees (Claude Code's own location) counts too" {
+  make_repo
+  WT="$GARI_ROOT/repo/.claude/worktrees"; mkdir -p "$WT"
+  echo .claude/ >> "$GARI_ROOT/repo/.git/info/exclude"
+  add_wt cc; land cc
+  run paths scan worktrees item
+  [ "$output" = "$WT/cc" ]
+}
+
+@test "worktrees: landed without being pushed under its own name counts" {
+  make_repo
+  git -C "$GARI_ROOT/repo" worktree add -q "$WT/local" -b local main
+  ( cd "$WT/local" && echo l > l.txt && git add . && git commit -qm local )
+  land local
+  run paths scan worktrees item
+  [ "$output" = "$WT/local" ]
+}
+
+@test "worktrees: merged PR counts as landed even when the commits differ" {
+  make_repo
+  add_wt pr                                     # not on main by ancestry or patch-id
+  echo pr > "$HOME/gh.merged"
+  run paths scan worktrees item
+  [ "$output" = "$WT/pr" ]
+}
+
+@test "worktrees: a stale origin/HEAD is refreshed before judging" {
+  make_repo
+  add_wt late
+  git clone -q "$BATS_TEST_TMPDIR/origin.git" "$BATS_TEST_TMPDIR/other" 2>/dev/null
+  ( cd "$BATS_TEST_TMPDIR/other" && git fetch -q origin late && git merge -q --no-ff origin/late -m m && git push -q origin main )
+  run paths scan worktrees item
+  [ "$output" = "$WT/late" ]
+}
+
+@test "worktrees: clean removes a landed worktree that has submodules" {
+  make_repo
+  git init -q "$BATS_TEST_TMPDIR/sub"; ( cd "$BATS_TEST_TMPDIR/sub" && echo s > s && git add s && git commit -qm s )
+  git -C "$GARI_ROOT/repo" worktree add -q "$WT/withsub" -b withsub main
+  ( cd "$WT/withsub" && git -c protocol.file.allow=always submodule add -q "$BATS_TEST_TMPDIR/sub" sub 2>/dev/null && git commit -qm sub )
+  land withsub
+  scan_list worktrees >/dev/null
+  [ "$(cat "$LIST")" = "$WT/withsub" ]
+  removed=$(paths clean worktrees removed)
+  [ "$removed" = "$WT/withsub" ]
+  [ ! -e "$WT/withsub" ]
 }
 
 @test "worktrees: squash-landed branch counts as landed" {
@@ -192,7 +251,7 @@ land() { # merge branch into main on origin, refresh
 
 @test "worktrees: clean removes the candidate, keeps its branch and the rest" {
   make_repo
-  add_wt landed; land landed
+  add_wt landed; land landed; echo s > "$WT/landed/.env"   # ignored file must not stop removal
   add_wt open
   scan_list worktrees >/dev/null
   removed=$(paths clean worktrees removed)
